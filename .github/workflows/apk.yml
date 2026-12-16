@@ -1,0 +1,63 @@
+name: Gerar APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      escola_host:
+        description: 'Opcional: travar o app em uma escola (ex.: estacao.divestation.com.br). Vazio = app pergunta o código da escola'
+        required: false
+        default: ''
+      app_nome:
+        description: 'Nome do app na tela do celular'
+        required: false
+        default: 'DiveStation'
+      dominio_base:
+        description: 'Domínio base usado quando digitam só o código da escola'
+        required: false
+        default: 'divestation.com.br'
+  push:
+    branches: [main, master]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Preparar chave de assinatura
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_SECRET_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_SECRET_PASS" ]; then
+            echo "$KS_B64" | base64 -d > release.keystore
+            echo "KS_PASS=$KS_SECRET_PASS" >> "$GITHUB_ENV"
+            echo "Usando a chave fixa guardada nos Secrets."
+          else
+            keytool -genkeypair -keystore release.keystore -storepass divestation -keypass divestation \
+              -alias divestation -keyalg RSA -keysize 2048 -validity 12000 -dname "CN=DiveStation, O=DiveStation, C=BR"
+            echo "Sem chave nos Secrets: gerada uma chave temporária (o APK não atualiza o anterior; desinstale antes)."
+          fi
+
+      - name: Compilar APK
+        run: >
+          ./gradlew --no-daemon assembleRelease
+          -PescolaHost="${{ github.event.inputs.escola_host }}"
+          -PappNome="${{ github.event.inputs.app_nome || 'DiveStation' }}"
+          -PdominioBase="${{ github.event.inputs.dominio_base || 'divestation.com.br' }}"
+          -PversionCode=${{ github.run_number }}
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiveStation-apk
+          path: app/build/outputs/apk/release/*.apk

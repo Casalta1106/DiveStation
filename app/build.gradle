@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+/* Parâmetros opcionais (-PescolaHost=..., etc.). Sem eles: app genérico, que pergunta o código da escola. */
+def prop = { String nome, String padrao ->
+    def v = findProperty(nome)
+    return (v == null || v.toString().trim().isEmpty()) ? padrao : v.toString().trim()
+}
+def escolaHost  = prop('escolaHost', '')
+def appNome     = prop('appNome', 'DiveStation')
+def appId       = prop('appId', 'br.com.divestation.app')
+def dominioBase = prop('dominioBase', 'divestation.com.br')
+def vCode       = prop('versionCode', '1').toInteger()
+
+if (!(escolaHost ==~ /^[a-z0-9.-]*$/))                           throw new GradleException('escolaHost inválido (use só letras minúsculas, números, ponto e hífen).')
+if (!(appNome ==~ /^[A-Za-z0-9 ._-]{1,30}$/))                    throw new GradleException('appNome inválido (até 30 caracteres: letras, números, espaço, ponto, hífen).')
+if (!(appId ==~ /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/))       throw new GradleException('appId inválido (ex.: br.com.divestation.app).')
+if (!(dominioBase ==~ /^[a-z0-9.-]+$/))                          throw new GradleException('dominioBase inválido.')
+
+android {
+    namespace 'br.com.divestation.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId appId
+        minSdk 24
+        targetSdk 34
+        versionCode vCode
+        versionName '1.0'
+        buildConfigField 'String', 'ESCOLA_HOST', "\"${escolaHost}\""
+        buildConfigField 'String', 'DOMINIO_BASE', "\"${dominioBase}\""
+        resValue 'string', 'app_name', appNome
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('../release.keystore')
+            storePassword System.getenv('KS_PASS') ?: 'divestation'
+            keyAlias 'divestation'
+            keyPassword System.getenv('KS_PASS') ?: 'divestation'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
