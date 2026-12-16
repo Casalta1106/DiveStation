@@ -36,3 +36,9 @@ O repositório pode ser público: a chave NÃO fica nele.
 
 ## Versão
 `versionCode` = número da execução no GitHub (sempre cresce). Nome: 1.0.
+
+## App do Painel (criar escolas pelo celular)
+Actions → **Gerar APK do Painel** → Run workflow. Informe o endereço do painel
+(`painel.divestation.com.br`, ou `painel.129-148-50-187.sslip.io` para testar).
+Baixe **DiveStation-Painel-apk**. Ele instala como um app separado ("DiveStation Painel", ícone com a faixa PAINEL)
+e convive com o app das escolas.

@@ -1,0 +1,57 @@
+name: Gerar APK do Painel
+
+on:
+  workflow_dispatch:
+    inputs:
+      painel_host:
+        description: 'Endereço do painel (para testar: painel.129-148-50-187.sslip.io)'
+        required: true
+        default: 'painel.divestation.com.br'
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Ícone do painel
+        run: |
+          cp painel-assets/ic_fg.png app/src/main/res/drawable-nodpi/ic_fg.png
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp painel-assets/mipmap-$d/ic_launcher.png app/src/main/res/mipmap-$d/ic_launcher.png
+          done
+
+      - name: Preparar chave de assinatura
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_SECRET_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_SECRET_PASS" ]; then
+            echo "$KS_B64" | base64 -d > release.keystore
+            echo "KS_PASS=$KS_SECRET_PASS" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -keystore release.keystore -storepass divestation -keypass divestation \
+              -alias divestation -keyalg RSA -keysize 2048 -validity 12000 -dname "CN=DiveStation, O=DiveStation, C=BR"
+            echo "Sem chave nos Secrets: chave temporária (desinstale a versão anterior antes de instalar)."
+          fi
+
+      - name: Compilar APK
+        run: >
+          ./gradlew --no-daemon assembleRelease
+          -PescolaHost="${{ github.event.inputs.painel_host }}"
+          -PappNome="DiveStation Painel"
+          -PappId="br.com.divestation.painel"
+          -PversionCode=${{ github.run_number }}
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiveStation-Painel-apk
+          path: app/build/outputs/apk/release/*.apk
