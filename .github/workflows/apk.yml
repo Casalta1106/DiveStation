@@ -3,20 +3,30 @@ name: Gerar APK
 on:
   workflow_dispatch:
     inputs:
+      app:
+        description: 'Qual app gerar'
+        type: choice
+        options: [todos, suporte, painel, escolas]
+        default: 'todos'
       escola_host:
-        description: 'Opcional: travar o app em uma escola (ex.: estacao.divestation.com.br). Vazio = app pergunta o código da escola'
+        description: 'Escolas, opcional: travar em uma escola (ex.: estacao.divestation.com.br). Vazio = pergunta o código'
         required: false
         default: ''
       app_nome:
-        description: 'Nome do app na tela do celular'
+        description: 'Escolas: nome do app na tela do celular'
         required: false
         default: 'DiveStation'
-      dominio_base:
-        description: 'Domínio base usado quando digitam só o código da escola'
-        required: false
+      suporte_host:
+        description: 'Endereço da Central de Suporte'
+        required: true
+        default: 'suporte.divestation.com.br'
+      painel_host:
+        description: 'Domínio do painel (abre em /painel/)'
+        required: true
         default: 'divestation.com.br'
-  push:
-    branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   apk:
@@ -37,25 +47,45 @@ jobs:
           KS_SECRET_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
           if [ -n "$KS_B64" ] && [ -n "$KS_SECRET_PASS" ]; then
-            echo "$KS_B64" | base64 -d > release.keystore
+            echo "$KS_B64" | tr -d ' \r\n' | base64 -d > release.keystore
+            ALIAS=$(LC_ALL=C keytool -J-Duser.language=en -list -v -keystore release.keystore -storepass:env KS_SECRET_PASS | sed -n 's/^Alias name: //p' | head -1)
+            [ -n "$ALIAS" ] || { echo "::error::A chave ou a senha dos Secrets não confere."; exit 1; }
             echo "KS_PASS=$KS_SECRET_PASS" >> "$GITHUB_ENV"
-            echo "Usando a chave fixa guardada nos Secrets."
+            echo "KS_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+            echo "Chave fixa: as versões novas atualizam as anteriores." >> "$GITHUB_STEP_SUMMARY"
           else
             keytool -genkeypair -keystore release.keystore -storepass divestation -keypass divestation \
               -alias divestation -keyalg RSA -keysize 2048 -validity 12000 -dname "CN=DiveStation, O=DiveStation, C=BR"
-            echo "Sem chave nos Secrets: gerada uma chave temporária (o APK não atualiza o anterior; desinstale antes)."
+            echo "::warning::Sem chave fixa nos Secrets: foi usada uma chave temporária. Será preciso desinstalar o app antes de instalar a próxima versão."
           fi
 
-      - name: Compilar APK
-        run: >
-          ./gradlew --no-daemon assembleRelease
-          -PescolaHost="${{ github.event.inputs.escola_host }}"
-          -PappNome="${{ github.event.inputs.app_nome || 'DiveStation' }}"
-          -PdominioBase="${{ github.event.inputs.dominio_base || 'divestation.com.br' }}"
-          -PversionCode=${{ github.run_number }}
+      - name: Compilar
+        env:
+          APP: ${{ inputs.app }}
+          ESCOLA_HOST: ${{ inputs.escola_host }}
+          APP_NOME: ${{ inputs.app_nome }}
+          SUPORTE_HOST: ${{ inputs.suporte_host }}
+          PAINEL_HOST: ${{ inputs.painel_host }}
+        run: |
+          case "$APP" in
+            suporte) T="assembleSuporteRelease" ;;
+            painel)  T="assemblePainelRelease" ;;
+            escolas) T="assembleEscolasRelease" ;;
+            *)       T="assembleRelease" ;;
+          esac
+          chmod +x gradlew
+          ./gradlew --no-daemon $T -PescolaHost="$ESCOLA_HOST" -PappNome="$APP_NOME" -PsuporteHost="$SUPORTE_HOST" \
+            -PpainelHost="$PAINEL_HOST" -PversionCode=$((GITHUB_RUN_NUMBER + 100))
+          mkdir -p saida
+          for f in suporte painel escolas; do
+            A=$(ls app/build/outputs/apk/$f/release/*.apk 2>/dev/null | head -1)
+            [ -z "$A" ] || cp "$A" "saida/DiveStation-$f.apk"
+          done
+          ls -la saida
 
       - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
           name: DiveStation-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: saida/*.apk
+          if-no-files-found: error

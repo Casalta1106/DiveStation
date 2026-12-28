@@ -3,6 +3,7 @@ package br.com.divestation.app;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ContentValues;
@@ -10,7 +11,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -25,6 +28,7 @@ import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -56,13 +60,14 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * DiveStation: casca (WebView) que abre o sistema da escola.
- * - Sem endereço fixo no build: na primeira abertura pede o código da escola (ex.: estacao).
- * - Com ESCOLA_HOST no build: abre sempre aquela escola, sem tela de escolha.
+ * Casca (WebView) dos três apps do DiveStation.
+ * - Escolas: sem endereço fixo, pede o código da escola na primeira abertura (ex.: estacao).
+ * - Suporte e Painel: abrem sempre o endereço definido no build (INICIO_HOST + CAMINHO).
  */
 public class MainActivity extends Activity {
 
     private static final int REQ_ARQUIVO = 1001;
+    private static final int REQ_AVISOS = 1002;
     private static final int NAVY = Color.parseColor("#0F2A43");
     private static final int TEAL = Color.parseColor("#0E8F9E");
     private static final Pattern CODIGO = Pattern.compile("^[a-z][a-z0-9]{1,23}$");
@@ -90,15 +95,52 @@ public class MainActivity extends Activity {
         raiz = new FrameLayout(this);
         raiz.setBackgroundColor(NAVY);
         setContentView(raiz);
+        respeitarBarras();
 
-        travado = BuildConfig.ESCOLA_HOST != null && !BuildConfig.ESCOLA_HOST.isEmpty();
-        host = travado ? BuildConfig.ESCOLA_HOST : prefs().getString("host", "");
+        travado = !BuildConfig.INICIO_HOST.isEmpty();
+        host = travado ? BuildConfig.INICIO_HOST : prefs().getString("host", "");
 
         limparCacheCamera();
         registrarReceptorDownload();
 
         if (host.isEmpty()) mostrarEscolha(null);
         else abrirEscola();
+    }
+
+    /** Toque num aviso com o app já aberto. */
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        String rota = rotaDoAviso();
+        if (rota.isEmpty() || web == null || host.isEmpty()) return;
+        fecharPopup();
+        web.loadUrl(base() + rota);
+    }
+
+    /** Tela pedida pelo aviso (ex.: #/chamado/12). Só aceita o formato conhecido. */
+    private String rotaDoAviso() {
+        Intent i = getIntent();
+        String r = i == null ? null : i.getStringExtra("rota");
+        if (i != null) i.removeExtra("rota");
+        return Avisos.rotaValida(r) ? r : "";
+    }
+
+    private String base() {
+        return "https://" + host + BuildConfig.CAMINHO;
+    }
+
+    /** Do Android 15 em diante o app ocupa a tela toda: afasta o conteúdo das barras do sistema e do teclado. */
+    private void respeitarBarras() {
+        if (Build.VERSION.SDK_INT < 35) return;
+        raiz.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets wi) {
+                Insets i = wi.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            }
+        });
     }
 
     @Override
@@ -265,7 +307,7 @@ public class MainActivity extends Activity {
         if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
         raiz.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         web.clearHistory();
-        web.loadUrl("https://" + host + "/");
+        web.loadUrl(base() + rotaDoAviso());
     }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -282,7 +324,7 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setSupportZoom(false);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " DiveStationApp/1.0");
+        s.setUserAgentString(s.getUserAgentString() + " DiveStationApp/2.0");
         w.setBackgroundColor(Color.WHITE);
 
         CookieManager cm = CookieManager.getInstance();
@@ -326,7 +368,8 @@ public class MainActivity extends Activity {
         esq = esq.toLowerCase(Locale.ROOT);
         if (esq.equals("https") || esq.equals("http")) {
             String h = u.getHost();
-            if (h != null && h.equalsIgnoreCase(host)) return false;
+            String c = u.getPath() == null ? "/" : u.getPath();
+            if (h != null && h.equalsIgnoreCase(host) && (c + "/").startsWith(BuildConfig.CAMINHO)) return false;
         } else if (esq.equals("blob") || esq.equals("data") || esq.equals("about") || esq.equals("javascript")) {
             return false;
         }
@@ -343,13 +386,13 @@ public class MainActivity extends Activity {
         h.append("<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>");
         h.append("<body style='margin:0;background:#0F2A43;color:#fff;font-family:sans-serif;text-align:center;padding:60px 24px'>");
         h.append("<h2 style='margin:0 0 10px'>Sem conexão</h2>");
-        h.append("<p style='opacity:.75;line-height:1.5'>Não consegui abrir o sistema da escola.<br>Confira sua internet e tente de novo.</p>");
+        h.append("<p style='opacity:.75;line-height:1.5'>Não consegui abrir ").append(BuildConfig.SISTEMA).append(".<br>Confira sua internet e tente de novo.</p>");
         h.append("<p><button onclick='DiveStationApp.recarregar()' style='background:#0E8F9E;color:#fff;border:0;border-radius:10px;padding:14px 26px;font-size:16px'>Tentar de novo</button></p>");
         if (!travado) {
             h.append("<p><button onclick='DiveStationApp.trocarEscola()' style='background:transparent;color:#9FC0D2;border:1px solid #2F5675;border-radius:10px;padding:10px 20px;font-size:14px'>Trocar de escola</button></p>");
         }
         h.append("</body></html>");
-        web.loadDataWithBaseURL("https://" + host + "/", h.toString(), "text/html", "UTF-8", null);
+        web.loadDataWithBaseURL(base(), h.toString(), "text/html", "UTF-8", null);
     }
 
     /* ------------------------------------------------------------------ janelas extras (window.open) */
@@ -428,6 +471,8 @@ public class MainActivity extends Activity {
             }
         }
 
+        if (params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) conteudo.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+
         Intent escolha = Intent.createChooser(conteudo, "Escolher arquivo");
         if (imagem) {
             Intent cam = criarIntentCamera();
@@ -477,7 +522,10 @@ public class MainActivity extends Activity {
         if (envioArquivo == null) return;
         Uri[] saida = null;
         if (resultado == RESULT_OK) {
-            if (dados != null && (dados.getData() != null || dados.getClipData() != null)) {
+            if (dados != null && dados.getClipData() != null && dados.getClipData().getItemCount() > 0) {
+                saida = new Uri[dados.getClipData().getItemCount()];
+                for (int i = 0; i < saida.length; i++) saida[i] = dados.getClipData().getItemAt(i).getUri();
+            } else if (dados != null && dados.getData() != null) {
                 saida = WebChromeClient.FileChooserParams.parseResult(resultado, dados);
             } else if (cameraArquivo != null && cameraArquivo.exists() && cameraArquivo.length() > 0 && cameraUri != null) {
                 saida = new Uri[]{cameraUri};
@@ -626,6 +674,62 @@ public class MainActivity extends Activity {
             });
         }
 
+        /* ---------- avisos (só no app que tem AVISOS) ---------- */
+
+        @JavascriptInterface
+        public boolean temAvisos() { return Avisos.ativo(MainActivity.this); }
+
+        @JavascriptInterface
+        public String modelo() { return (Build.MANUFACTURER + " " + Build.MODEL).trim(); }
+
+        @JavascriptInterface
+        public String pacote() { return getPackageName(); }
+
+        @JavascriptInterface
+        public void ativarAvisos(String json) {
+            try { Avisos.ligar(getApplicationContext(), new JSONObject(json)); } catch (Exception e) { return; }
+            pedirPermissao();
+        }
+
+        @JavascriptInterface
+        public void pararAvisos() { Avisos.desligar(getApplicationContext()); }
+
+        /** Android 13+: o sistema pergunta uma vez se o app pode notificar. */
+        @JavascriptInterface
+        public void pedirPermissao() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (!BuildConfig.AVISOS || Build.VERSION.SDK_INT < 33 || isFinishing()) return;
+                    if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+                    if (prefs().getBoolean("perguntou_avisos", false)) return;
+                    prefs().edit().putBoolean("perguntou_avisos", true).apply();
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_AVISOS);
+                }
+            });
+        }
+
+        /** Para a página avisar quando as notificações estão desligadas no celular. */
+        @JavascriptInterface
+        public boolean podeNotificar() {
+            return ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
+        }
+
+        @JavascriptInterface
+        public void abrirAjustesAvisos() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent i = Build.VERSION.SDK_INT >= 26
+                                ? new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName())
+                                : new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
+                        startActivity(i);
+                    } catch (Exception ignorar) { }
+                }
+            });
+        }
+
         @JavascriptInterface
         public boolean podeTrocar() {
             return !travado;
@@ -655,7 +759,7 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    if (web != null) web.loadUrl("https://" + host + "/");
+                    if (web != null) web.loadUrl(base());
                 }
             });
         }
